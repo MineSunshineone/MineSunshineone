@@ -299,7 +299,7 @@
   <rect x="456" y="352" width="204" height="46" rx="8" fill="#eff1f5" stroke="#ccd0da" stroke-width="1" />
   <rect x="457" y="362" width="3" height="26" rx="1.5" fill="#40a02b" />
   <text x="471" y="368" class="mono" font-size="9.5" letter-spacing="0.8" fill="#8c8fa1">COMMITS (1Y)</text>
-  <text x="471" y="389" class="mono bold" font-size="17" fill="#4c4f69">317</text>
+  <text x="471" y="389" class="mono bold" font-size="17" fill="#4c4f69">318</text>
   <rect x="672" y="352" width="204" height="46" rx="8" fill="#eff1f5" stroke="#ccd0da" stroke-width="1" />
   <rect x="673" y="362" width="3" height="26" rx="1.5" fill="#8839ef" />
   <text x="687" y="368" class="mono" font-size="9.5" letter-spacing="0.8" fill="#8c8fa1">FOLLOWERS</text>
@@ -309,7 +309,7 @@
     <rect x="24" y="410" width="852" height="158" rx="8" fill="#eff1f5" stroke="#ccd0da" stroke-width="1" />
     <text x="38" y="428" class="mono bold" font-size="10.5" fill="#40a02b">$</text>
     <text x="50" y="428" class="mono" font-size="10.5" fill="#6c6f85">git log --activity --52w</text>
-    <text x="862" y="428" text-anchor="end" class="mono" font-size="9.5" fill="#179299">354 CONTRIB  ·  89 ACTIVE DAYS  ·  PEAK 28/D  ·  MAX STREAK 8D</text>
+    <text x="862" y="428" text-anchor="end" class="mono" font-size="9.5" fill="#179299">355 CONTRIB  ·  89 ACTIVE DAYS  ·  PEAK 28/D  ·  MAX STREAK 8D</text>
     <line x1="38" y1="436" x2="862" y2="436" stroke="#ccd0da" stroke-width="1" opacity="0.65" />
 
     <!-- 52-Week Catppuccin Contribution Grid -->
@@ -714,19 +714,19 @@
     <!-- Stacked Language Distribution Bar -->
     <rect x="24.0" y="580.0" width="852.0" height="7.0" rx="3.5" fill="#ccd0da" />
     <g clip-path="url(#lang-bar-clip)">
-    <rect x="24.00" y="580.0" width="646.46" height="7.0" fill="#fe640b" />
-    <rect x="670.46" y="580.0" width="86.14" height="7.0" fill="#1e66f5" />
-    <rect x="756.60" y="580.0" width="47.76" height="7.0" fill="#7287fd" />
-    <rect x="804.36" y="580.0" width="38.38" height="7.0" fill="#04a5e5" />
-    <rect x="842.74" y="580.0" width="15.35" height="7.0" fill="#dd7878" />
-    <rect x="858.09" y="580.0" width="17.91" height="7.0" fill="#8c8fa1" />
+    <rect x="24.00" y="580.0" width="642.41" height="7.0" fill="#fe640b" />
+    <rect x="666.41" y="580.0" width="85.20" height="7.0" fill="#1e66f5" />
+    <rect x="751.61" y="580.0" width="47.71" height="7.0" fill="#7287fd" />
+    <rect x="799.32" y="580.0" width="38.34" height="7.0" fill="#04a5e5" />
+    <rect x="837.66" y="580.0" width="15.34" height="7.0" fill="#dd7878" />
+    <rect x="853.00" y="580.0" width="23.00" height="7.0" fill="#8c8fa1" />
     </g>
 
     <!-- Language Legend -->
   <circle cx="28.0" cy="601.5" r="3.5" fill="#fe640b" />
-  <text x="37.0" y="605" class="mono" font-size="11" fill="#6c6f85">Java 75.8%</text>
+  <text x="37.0" y="605" class="mono" font-size="11" fill="#6c6f85">Java 75.4%</text>
   <circle cx="127.0" cy="601.5" r="3.5" fill="#1e66f5" />
-  <text x="136.0" y="605" class="mono" font-size="11" fill="#6c6f85">C++ 10.1%</text>
+  <text x="136.0" y="605" class="mono" font-size="11" fill="#6c6f85">C++ 10.0%</text>
   <circle cx="219.2" cy="601.5" r="3.5" fill="#7287fd" />
   <text x="228.2" y="605" class="mono" font-size="11" fill="#6c6f85">TypeScript 5.6%</text>
   <circle cx="352.2" cy="601.5" r="3.5" fill="#04a5e5" />
@@ -734,6 +734,6 @@
   <circle cx="430.8" cy="601.5" r="3.5" fill="#dd7878" />
   <text x="439.8" y="605" class="mono" font-size="11" fill="#6c6f85">HTML 1.8%</text>
   <circle cx="523.0" cy="601.5" r="3.5" fill="#8c8fa1" />
-  <text x="532.0" y="605" class="mono" font-size="11" fill="#6c6f85">Other 2.1%</text>
+  <text x="532.0" y="605" class="mono" font-size="11" fill="#6c6f85">Other 2.7%</text>
   </g>
 </svg>
