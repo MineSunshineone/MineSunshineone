@@ -1,0 +1,48 @@
+name: Update Terminal Profile SVGs
+
+on:
+  schedule:
+    # Refresh daily at 00:00 UTC
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "config.yml"
+      - "scripts/generate_profile.py"
+
+permissions:
+  contents: write
+
+jobs:
+  update-profile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Generate Catppuccin terminal SVGs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Optional: add a read-only PAT named PROFILE_TOKEN in repo secrets
+          # to include private repository commits in your live telemetry.
+          PROFILE_TOKEN: ${{ secrets.PROFILE_TOKEN }}
+        run: python3 scripts/generate_profile.py
+
+      - name: Commit updated SVGs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add assets/terminal-dark.svg assets/terminal-light.svg
+          if git diff --staged --quiet; then
+            echo "No visual changes detected."
+          else
+            git commit -m "chore(profile): refresh live telemetry SVGs"
+            git push
+          fi
