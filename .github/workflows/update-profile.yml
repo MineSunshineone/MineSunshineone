@@ -1,9 +1,6 @@
-name: Update Terminal Profile SVGs
+name: Build Retro CRT Profile SVG
 
 on:
-  schedule:
-    # Refresh daily at 00:00 UTC
-    - cron: "0 0 * * *"
   workflow_dispatch:
   push:
     branches:
@@ -16,7 +13,7 @@ permissions:
   contents: write
 
 jobs:
-  update-profile:
+  build-crt-profile:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -27,22 +24,20 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Generate Catppuccin terminal SVGs
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Optional: add a read-only PAT named PROFILE_TOKEN in repo secrets
-          # to include private repository commits in your live telemetry.
-          PROFILE_TOKEN: ${{ secrets.PROFILE_TOKEN }}
+      - name: Install Pillow
+        run: pip install --quiet pillow
+
+      - name: Generate retro CRT pixel-dot SVG
         run: python3 scripts/generate_profile.py
 
-      - name: Commit updated SVGs
+      - name: Commit updated SVG
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/terminal-dark.svg assets/terminal-light.svg
+          git add assets/crt-profile.svg
           if git diff --staged --quiet; then
             echo "No visual changes detected."
           else
-            git commit -m "chore(profile): refresh live telemetry SVGs"
+            git commit -m "chore(profile): rebuild retro CRT pixel-dot SVG"
             git push
           fi

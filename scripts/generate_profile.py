@@ -1,145 +1,53 @@
 #!/usr/bin/env python3
 """
-Catppuccin Neofetch + LiDAR/SLAM Terminal Profile SVG Generator.
+Minimalist Retro CRT Pixel-Dot GitHub Profile SVG Generator.
 
-Zero external dependencies (Python 3.9+ stdlib only).
-Reads `config.yml`, fetches live GitHub telemetry & 52-week commit calendar
-via GraphQL/REST API, and generates dual-theme SVGs:
-  - assets/terminal-dark.svg  (Catppuccin Mocha)
-  - assets/terminal-light.svg (Catppuccin Latte)
+Inspired by cool-retro-term / yetone's minimalist CRT neofetch aesthetic:
+  - Curved dark CRT bezel + subtle glass vignette + horizontal scanlines
+  - Left: GitHub avatar rendered as coarse CRT pixel-dot Bayer-dithered phosphor art
+  - Right: Minimal 6-7 line glowing phosphor green neofetch specs + 2-row retro palette
+  - Bottom-left: Classic blinking phosphor terminal cursor prompt
+
+Reads `config.yml` and outputs `assets/crt-profile.svg`.
+Supports Pillow (used in GitHub Actions) OR a pre-decoded 24-bit BMP via `--avatar-bmp`.
 """
 
 from __future__ import annotations
 
-import datetime as dt
+import argparse
 import html
-import json
+import io
 import math
-import os
+import struct
 import sys
-import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT_DIR / "config.yml"
-ASSETS_DIR = ROOT_DIR / "assets"
+OUTPUT_SVG = ROOT_DIR / "assets" / "crt-profile.svg"
 
-MONTH_ABBR = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+# 4x4 Bayer ordered dithering threshold matrix (normalized 0..1)
+BAYER_4X4 = [
+    [0 / 16.0, 8 / 16.0, 2 / 16.0, 10 / 16.0],
+    [12 / 16.0, 4 / 16.0, 14 / 16.0, 6 / 16.0],
+    [3 / 16.0, 11 / 16.0, 1 / 16.0, 9 / 16.0],
+    [15 / 16.0, 7 / 16.0, 13 / 16.0, 5 / 16.0],
+]
 
-# ---------------------------------------------------------------------------
-# Catppuccin Palettes (Mocha & Latte)
-# ---------------------------------------------------------------------------
-THEMES: dict[str, dict[str, str]] = {
-    "dark": {
-        "name": "catppuccin-mocha",
-        "base": "#1e1e2e",
-        "mantle": "#181825",
-        "crust": "#11111b",
-        "surface0": "#313244",
-        "surface1": "#45475a",
-        "surface2": "#585b70",
-        "overlay0": "#6c7086",
-        "overlay1": "#7f849c",
-        "subtext0": "#a6adc8",
-        "subtext1": "#bac2de",
-        "text": "#cdd6f4",
-        "rosewater": "#f5e0dc",
-        "flamingo": "#f2cdcd",
-        "pink": "#f5c2e7",
-        "mauve": "#cba6f7",
-        "red": "#f38ba8",
-        "maroon": "#eba0ac",
-        "peach": "#fab387",
-        "yellow": "#f9e2af",
-        "green": "#a6e3a1",
-        "teal": "#94e2d5",
-        "sky": "#89dceb",
-        "sapphire": "#74c7ec",
-        "blue": "#89b4fa",
-        "lavender": "#b4befe",
-        "radar_glow": "#94e2d5",
-        "sweep_opacity": "0.28",
-        "grid_opacity": "0.55",
-        # 5-level Catppuccin Mocha heatmap scale (NONE -> FOURTH_QUARTILE)
-        "heat0": "#292a3c",
-        "heat1": "#36564c",
-        "heat2": "#518670",
-        "heat3": "#78b68c",
-        "heat4": "#a6e3a1",
-    },
-    "light": {
-        "name": "catppuccin-latte",
-        "base": "#eff1f5",
-        "mantle": "#e6e9ef",
-        "crust": "#dce0e8",
-        "surface0": "#ccd0da",
-        "surface1": "#bcc0cc",
-        "surface2": "#acb0be",
-        "overlay0": "#9ca0b0",
-        "overlay1": "#8c8fa1",
-        "subtext0": "#6c6f85",
-        "subtext1": "#5c5f77",
-        "text": "#4c4f69",
-        "rosewater": "#dc8a78",
-        "flamingo": "#dd7878",
-        "pink": "#ea76cb",
-        "mauve": "#8839ef",
-        "red": "#d20f39",
-        "maroon": "#e64553",
-        "peach": "#fe640b",
-        "yellow": "#df8e1d",
-        "green": "#40a02b",
-        "teal": "#179299",
-        "sky": "#04a5e5",
-        "sapphire": "#209fb5",
-        "blue": "#1e66f5",
-        "lavender": "#7287fd",
-        "radar_glow": "#179299",
-        "sweep_opacity": "0.22",
-        "grid_opacity": "0.65",
-        # 5-level Catppuccin Latte heatmap scale
-        "heat0": "#dfe3ec",
-        "heat1": "#b3dfb3",
-        "heat2": "#7bc87f",
-        "heat3": "#40a02b",
-        "heat4": "#227416",
-    },
-}
-
-LEVEL_TO_KEY = {
-    "NONE": "heat0",
-    "FIRST_QUARTILE": "heat1",
-    "SECOND_QUARTILE": "heat2",
-    "THIRD_QUARTILE": "heat3",
-    "FOURTH_QUARTILE": "heat4",
-}
-
-# Map common languages to Catppuccin semantic accent keys
-LANG_COLOR_KEYS: dict[str, str] = {
-    "C++": "blue",
-    "C": "sapphire",
-    "Java": "peach",
-    "Python": "yellow",
-    "Go": "sky",
-    "Dart": "teal",
-    "Rust": "maroon",
-    "TypeScript": "lavender",
-    "JavaScript": "yellow",
-    "Shell": "green",
-    "CMake": "mauve",
-    "HTML": "flamingo",
-    "CSS": "pink",
-    "Kotlin": "mauve",
-    "CUDA": "green",
-}
-
-FALLBACK_COLOR_KEYS = ["blue", "teal", "peach", "mauve", "green", "sky", "pink"]
+# 5-level authentic P31 CRT Phosphor Green palette (dark glass -> glowing highlight)
+CRT_PALETTE = [
+    "#0a1a0e",  # Level 0: deep shadow / dark phosphor
+    "#1d4d25",  # Level 1: low green dot
+    "#479e4a",  # Level 2: mid phosphor green
+    "#86e37d",  # Level 3: bright phosphor green
+    "#dcffd4",  # Level 4: hot phosphor white-green highlight
+]
 
 
 # ---------------------------------------------------------------------------
-# Zero-Dependency Lightweight YAML Loader (2-level section/key-value)
+# Lightweight YAML Loader (2-level section/key-value)
 # ---------------------------------------------------------------------------
 def load_simple_yaml(path: Path) -> dict[str, Any]:
     data: dict[str, Any] = {}
@@ -196,792 +104,415 @@ def _parse_scalar(val_str: str) -> Any:
         return True
     if low == "false":
         return False
-    try:
-        return int(val_str)
-    except ValueError:
-        return val_str
+    return val_str
 
 
 # ---------------------------------------------------------------------------
-# GitHub Telemetry Fetcher (GraphQL primary + REST fallback)
+# Image Loading (Pillow primary + Pure-Python 24/32-bit BMP fallback)
 # ---------------------------------------------------------------------------
-def _http_json(
-    url: str,
-    token: str | None = None,
-    payload: dict[str, Any] | None = None,
-) -> Any:
-    headers = {
-        "User-Agent": "MineSunshineone-Profile-Generator",
-        "Accept": "application/vnd.github+json",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-
-    req = urllib.request.Request(url, data=data, headers=headers)
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def fetch_github_telemetry(
+def load_avatar_luma_grid(
     username: str,
-    token: str | None,
-    include_private: bool,
-    exclude_repos: set[str],
-    max_languages: int,
-) -> dict[str, Any]:
-    if token:
-        try:
-            return _fetch_via_graphql(
-                username, token, include_private, exclude_repos, max_languages
-            )
-        except Exception as exc:
-            print(f"[warn] GraphQL fetch failed ({exc}), falling back to REST API.", file=sys.stderr)
+    grid_w: int,
+    grid_h: int,
+    crop_box: tuple[float, float, float, float],
+    avatar_bmp: Path | None = None,
+) -> list[list[float]]:
+    if avatar_bmp and avatar_bmp.exists():
+        img_w, img_h, rgb = _read_bmp_rgb(avatar_bmp)
+        return _sample_luma_grid(img_w, img_h, rgb, grid_w, grid_h, crop_box)
 
     try:
-        return _fetch_via_rest(username, token, exclude_repos, max_languages)
-    except Exception as exc:
-        print(f"[warn] REST fetch failed ({exc}), using offline fallback stats.", file=sys.stderr)
-        return _fallback_stats()
+        from PIL import Image  # type: ignore
 
-
-def _fallback_stats() -> dict[str, Any]:
-    return {
-        "public_repos": 0,
-        "total_stars": 0,
-        "followers": 0,
-        "commits_1y": 0,
-        "total_contributions": 0,
-        "active_days": 0,
-        "peak_day_count": 0,
-        "max_streak": 0,
-        "weeks": [],
-        "top_commit_repos": [],
-        "languages": [
-            ("C++", 35.0),
-            ("Java", 25.0),
-            ("Python", 18.0),
-            ("Go", 12.0),
-            ("Dart", 10.0),
-        ],
-        "synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
-    }
-
-
-def _compute_calendar_metrics(weeks: list[dict[str, Any]]) -> tuple[int, int, int]:
-    active_days = 0
-    peak_day_count = 0
-    max_streak = 0
-    cur_streak = 0
-
-    for week in weeks:
-        for day in week.get("contributionDays", []):
-            cnt = int(day.get("contributionCount", 0))
-            if cnt > 0:
-                active_days += 1
-                cur_streak += 1
-                if cur_streak > max_streak:
-                    max_streak = cur_streak
-                if cnt > peak_day_count:
-                    peak_day_count = cnt
-            else:
-                cur_streak = 0
-
-    return active_days, peak_day_count, max_streak
-
-
-def _fetch_via_graphql(
-    username: str,
-    token: str,
-    include_private: bool,
-    exclude_repos: set[str],
-    max_languages: int,
-) -> dict[str, Any]:
-    privacy_arg = "" if include_private else ", privacy: PUBLIC"
-    query = f"""
-    query($login: String!) {{
-      user(login: $login) {{
-        followers {{ totalCount }}
-        repositories(first: 100, ownerAffiliations: OWNER, isFork: false{privacy_arg}, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{
-          totalCount
-          nodes {{
-            name
-            stargazerCount
-            languages(first: 10, orderBy: {{field: SIZE, direction: DESC}}) {{
-              edges {{
-                size
-                node {{ name }}
-              }}
-            }}
-          }}
-        }}
-        contributionsCollection {{
-          totalCommitContributions
-          restrictedContributionsCount
-          contributionCalendar {{
-            totalContributions
-            weeks {{
-              contributionDays {{
-                date
-                contributionCount
-                contributionLevel
-              }}
-            }}
-          }}
-          commitContributionsByRepository(maxRepositories: 8) {{
-            repository {{
-              name
-              isPrivate
-            }}
-            contributions(first: 1) {{
-              totalCount
-            }}
-          }}
-        }}
-      }}
-    }}
-    """
-    resp = _http_json(
-        "https://api.github.com/graphql",
-        token=token,
-        payload={"query": query, "variables": {"login": username}},
-    )
-    if "errors" in resp and not resp.get("data"):
-        raise RuntimeError(resp["errors"])
-
-    user = resp["data"]["user"]
-    repos = user["repositories"]["nodes"]
-    total_repos = user["repositories"]["totalCount"]
-    followers = user["followers"]["totalCount"]
-    contrib = user["contributionsCollection"]
-    commits_1y = int(contrib["totalCommitContributions"])
-    if include_private:
-        commits_1y += int(contrib.get("restrictedContributionsCount", 0))
-
-    calendar = contrib.get("contributionCalendar", {})
-    weeks = calendar.get("weeks", [])
-    total_contributions = int(calendar.get("totalContributions", commits_1y))
-    active_days, peak_day_count, max_streak = _compute_calendar_metrics(weeks)
-
-    top_commit_repos: list[tuple[str, int]] = []
-    for item in contrib.get("commitContributionsByRepository", []):
-        repo_info = item.get("repository") or {}
-        rname = repo_info.get("name", "")
-        is_priv = bool(repo_info.get("isPrivate", False))
-        if not rname or rname in exclude_repos:
-            continue
-        if is_priv and not include_private:
-            continue
-        cnt = int((item.get("contributions") or {}).get("totalCount", 0))
-        if cnt > 0:
-            top_commit_repos.append((rname, cnt))
-    top_commit_repos.sort(key=lambda kv: kv[1], reverse=True)
-
-    total_stars = 0
-    lang_bytes: dict[str, int] = {}
-    for repo in repos:
-        if repo["name"] in exclude_repos:
-            continue
-        total_stars += int(repo.get("stargazerCount", 0))
-        for edge in repo.get("languages", {}).get("edges", []):
-            lname = edge["node"]["name"]
-            lang_bytes[lname] = lang_bytes.get(lname, 0) + int(edge["size"])
-
-    languages = _summarize_languages(lang_bytes, max_languages)
-    return {
-        "public_repos": total_repos,
-        "total_stars": total_stars,
-        "followers": followers,
-        "commits_1y": commits_1y,
-        "total_contributions": total_contributions,
-        "active_days": active_days,
-        "peak_day_count": peak_day_count,
-        "max_streak": max_streak,
-        "weeks": weeks,
-        "top_commit_repos": top_commit_repos,
-        "languages": languages,
-        "synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
-    }
-
-
-def _fetch_via_rest(
-    username: str,
-    token: str | None,
-    exclude_repos: set[str],
-    max_languages: int,
-) -> dict[str, Any]:
-    user = _http_json(f"https://api.github.com/users/{username}", token=token)
-    repos = _http_json(
-        f"https://api.github.com/users/{username}/repos?per_page=100&type=owner",
-        token=token,
-    )
-    total_stars = 0
-    lang_counts: dict[str, int] = {}
-    for repo in repos:
-        if repo.get("fork") or repo.get("name") in exclude_repos:
-            continue
-        total_stars += int(repo.get("stargazers_count", 0))
-        lang = repo.get("language")
-        if lang:
-            lang_counts[lang] = lang_counts.get(lang, 0) + max(int(repo.get("size", 1)), 1)
-
-    res = _fallback_stats()
-    res.update(
-        {
-            "public_repos": int(user.get("public_repos", len(repos))),
-            "total_stars": total_stars,
-            "followers": int(user.get("followers", 0)),
-            "languages": _summarize_languages(lang_counts, max_languages),
-            "synced_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
-        }
-    )
-    return res
-
-
-def _summarize_languages(lang_bytes: dict[str, int], max_languages: int) -> list[tuple[str, float]]:
-    total = sum(lang_bytes.values())
-    if total <= 0:
-        return [("C++", 35.0), ("Java", 25.0), ("Python", 18.0), ("Go", 12.0), ("Dart", 10.0)]
-
-    ordered = sorted(lang_bytes.items(), key=lambda kv: kv[1], reverse=True)
-    top = ordered[:max_languages]
-    rest_bytes = sum(v for _, v in ordered[max_languages:])
-
-    result = [(name, round(val / total * 100.0, 1)) for name, val in top]
-    if rest_bytes > 0:
-        rest_pct = round(rest_bytes / total * 100.0, 1)
-        if rest_pct >= 0.5:
-            result.append(("Other", rest_pct))
-    return result
-
-
-# ---------------------------------------------------------------------------
-# Procedural SLAM Point Cloud & Corridor Occupancy Contour
-# ---------------------------------------------------------------------------
-def _generate_lidar_points(cx: float, cy: float, r_max: float) -> list[tuple[float, float, float, str]]:
-    points: list[tuple[float, float, float, str]] = []
-
-    def add_segment(
-        x0: float,
-        y0: float,
-        x1: float,
-        y1: float,
-        steps: int,
-        color: str = "teal",
-        jitter_seed: int = 1,
-    ) -> None:
-        for i in range(steps + 1):
-            t = i / max(steps, 1)
-            noise_x = math.sin((i + jitter_seed) * 12.9898) * 1.15
-            noise_y = math.cos((i + jitter_seed) * 78.233) * 1.15
-            px = cx + x0 + (x1 - x0) * t + noise_x
-            py = cy + y0 + (y1 - y0) * t + noise_y
-            dist = math.hypot(px - cx, py - cy)
-            if dist <= r_max - 3:
-                radius = 1.6 if i % 3 != 0 else 2.1
-                points.append((px, py, radius, color))
-
-    add_segment(-74, -52, 22, -52, 16, "teal", 3)
-    add_segment(44, -52, 74, -22, 8, "teal", 7)
-    add_segment(74, -22, 74, 48, 13, "sky", 11)
-    add_segment(74, 48, 12, 68, 12, "teal", 17)
-    add_segment(-18, 68, -68, 46, 11, "sky", 23)
-    add_segment(-74, 34, -74, -52, 16, "teal", 29)
-
-    add_segment(-36, -16, -12, -32, 6, "sapphire", 37)
-    add_segment(26, 8, 46, 20, 6, "sapphire", 41)
-    add_segment(26, 8, 36, -6, 4, "sapphire", 43)
-
-    scatter_angles = [0.22, 0.78, 1.35, 2.05, 2.68, 3.45, 4.18, 5.12, 5.75]
-    for idx, ang in enumerate(scatter_angles):
-        dist = 36 + (idx * 17) % 46
-        px = cx + math.cos(ang) * dist
-        py = cy + math.sin(ang) * dist
-        points.append((px, py, 1.3, "overlay1"))
-
-    return points
-
-
-def _render_commit_heatmap(t: dict[str, str], stats: dict[str, Any]) -> str:
-    """Render the 52/53-week Catppuccin contribution heatmap inside the commit panel."""
-    weeks: list[dict[str, Any]] = stats.get("weeks", [])
-    if len(weeks) > 53:
-        weeks = weeks[-53:]
-
-    # Grid geometry inside commit box (x=24..876, y=410..566)
-    grid_x0 = 64.0
-    grid_y0 = 456.0
-    cell = 10.2
-    gap_x = 4.9
-    gap_y = 2.3
-    pitch_x = cell + gap_x  # 15.1 -> 52 * 15.1 + 10.2 = 795.4 -> right edge 859.4
-    pitch_y = cell + gap_y  # 12.5 -> 6 * 12.5 + 10.2 = 85.2 -> bottom 541.2
-
-    parts: list[str] = []
-
-    # Weekday axis labels (Mon / Wed / Fri)
-    for row_idx, day_label in ((1, "Mon"), (3, "Wed"), (5, "Fri")):
-        ly = grid_y0 + row_idx * pitch_y + 8.2
-        parts.append(
-            f'    <text x="38" y="{ly:.1f}" class="mono" font-size="8.5" fill="{t["overlay0"]}">{day_label}</text>'
+        url = f"https://github.com/{username}.png?size=460"
+        req = urllib.request.Request(url, headers={"User-Agent": "MineSunshineone-CRT-Generator"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            raw = resp.read()
+        im = Image.open(io.BytesIO(raw)).convert("RGB")
+        iw, ih = im.size
+        c_left, c_top, c_right, c_bottom = crop_box
+        cropped = im.crop(
+            (int(iw * c_left), int(ih * c_top), int(iw * c_right), int(ih * c_bottom))
         )
-
-    # Month labels + daily cells
-    last_month = -1
-    last_month_x = -100.0
-    for w_idx, week in enumerate(weeks):
-        wx = grid_x0 + w_idx * pitch_x
-        days = week.get("contributionDays", [])
-
-        # Determine month label from first day of week
-        if days:
-            d_str = str(days[0].get("date", ""))
-            if len(d_str) >= 7:
-                try:
-                    m_num = int(d_str[5:7])
-                    if m_num != last_month and (wx - last_month_x) >= 34.0:
-                        parts.append(
-                            f'    <text x="{wx:.1f}" y="449" class="mono" font-size="8.5" fill="{t["overlay0"]}">{MONTH_ABBR[m_num]}</text>'
-                        )
-                        last_month = m_num
-                        last_month_x = wx
-                except ValueError:
-                    pass
-
-        for d_idx, day in enumerate(days):
-            if d_idx >= 7:
-                break
-            wy = grid_y0 + d_idx * pitch_y
-            level = str(day.get("contributionLevel", "NONE"))
-            fill = t[LEVEL_TO_KEY.get(level, "heat0")]
-            parts.append(
-                f'    <rect x="{wx:.1f}" y="{wy:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="2.2" fill="{fill}" />'
-            )
-
-    # If no calendar data available (offline fallback), render subtle empty 53x7 skeleton
-    if not weeks:
-        for w_idx in range(53):
-            wx = grid_x0 + w_idx * pitch_x
-            for d_idx in range(7):
-                wy = grid_y0 + d_idx * pitch_y
-                parts.append(
-                    f'    <rect x="{wx:.1f}" y="{wy:.1f}" width="{cell:.1f}" height="{cell:.1f}" rx="2.2" fill="{t["heat0"]}" />'
-                )
-
-    return "\n".join(parts)
+        resized = cropped.resize((grid_w, grid_h), Image.Resampling.LANCZOS)
+        pixels = resized.load()
+        grid: list[list[float]] = []
+        for y in range(grid_h):
+            row: list[float] = []
+            for x in range(grid_w):
+                r, g, b = pixels[x, y]
+                row.append((0.299 * r + 0.587 * g + 0.114 * b) / 255.0)
+            grid.append(row)
+        return grid
+    except Exception as exc:
+        print(f"[warn] Could not load avatar via Pillow ({exc}), using geometric fallback.", file=sys.stderr)
+        return _fallback_pixel_art(grid_w, grid_h)
 
 
-def _format_top_commit_repos(repos: list[tuple[str, int]], max_chars: int = 80) -> str:
-    if not repos:
-        return "ACTIVE REPOS: synced daily via GitHub Actions"
-    prefix = "TOP COMMITS: "
-    chunks: list[str] = []
-    cur_len = len(prefix)
-    for name, cnt in repos[:4]:
-        piece = f"{name} ({cnt})"
-        sep = " · " if chunks else ""
-        if cur_len + len(sep) + len(piece) > max_chars:
-            break
-        chunks.append(piece)
-        cur_len += len(sep) + len(piece)
-    return prefix + " · ".join(chunks)
+def _read_bmp_rgb(path: Path) -> tuple[int, int, bytes]:
+    data = path.read_bytes()
+    if data[:2] != b"BM":
+        raise ValueError("Not a valid BMP file")
+    pixel_offset = struct.unpack_from("<I", data, 10)[0]
+    width, height = struct.unpack_from("<ii", data, 18)
+    bpp = struct.unpack_from("<H", data, 28)[0]
+    top_down = height < 0
+    height = abs(height)
+    bytes_per_px = bpp // 8
+    row_stride = ((width * bytes_per_px + 3) // 4) * 4
+
+    out = bytearray(width * height * 3)
+    for y in range(height):
+        src_y = y if top_down else (height - 1 - y)
+        row_start = pixel_offset + src_y * row_stride
+        dst_row = y * width * 3
+        for x in range(width):
+            p = row_start + x * bytes_per_px
+            b, g, r = data[p], data[p + 1], data[p + 2]
+            d = dst_row + x * 3
+            out[d] = r
+            out[d + 1] = g
+            out[d + 2] = b
+    return width, height, bytes(out)
 
 
-def _format_num(n: int) -> str:
-    if n >= 1000:
-        return f"{n / 1000:.1f}k"
-    return str(n)
+def _sample_luma_grid(
+    img_w: int,
+    img_h: int,
+    rgb: bytes,
+    grid_w: int,
+    grid_h: int,
+    crop_box: tuple[float, float, float, float],
+) -> list[list[float]]:
+    c_left, c_top, c_right, c_bottom = crop_box
+    x0 = img_w * c_left
+    y0 = img_h * c_top
+    cw = img_w * (c_right - c_left)
+    ch = img_h * (c_bottom - c_top)
+
+    grid: list[list[float]] = []
+    for gy in range(grid_h):
+        sy0 = max(0, int(y0 + gy * ch / grid_h))
+        sy1 = min(img_h, max(sy0 + 1, int(y0 + (gy + 1) * ch / grid_h)))
+        row: list[float] = []
+        for gx in range(grid_w):
+            sx0 = max(0, int(x0 + gx * cw / grid_w))
+            sx1 = min(img_w, max(sx0 + 1, int(x0 + (gx + 1) * cw / grid_w)))
+            acc = 0.0
+            cnt = 0
+            for yy in range(sy0, sy1):
+                base = yy * img_w * 3
+                for xx in range(sx0, sx1):
+                    idx = base + xx * 3
+                    r, g, b = rgb[idx], rgb[idx + 1], rgb[idx + 2]
+                    acc += 0.299 * r + 0.587 * g + 0.114 * b
+                    cnt += 1
+            row.append((acc / max(cnt, 1)) / 255.0)
+        grid.append(row)
+    return grid
 
 
-def _esc(text: Any) -> str:
-    return html.escape(str(text), quote=True)
+def _fallback_pixel_art(w: int, h: int) -> list[list[float]]:
+    grid: list[list[float]] = []
+    for y in range(h):
+        row: list[float] = []
+        for x in range(w):
+            dx = (x - w / 2) / (w / 2)
+            dy = (y - h / 2) / (h / 2)
+            d = math.hypot(dx, dy)
+            val = max(0.0, min(1.0, 0.85 - d * 0.65))
+            row.append(val)
+        grid.append(row)
+    return grid
+
+
+def normalize_and_dither(grid: list[list[float]]) -> list[list[int]]:
+    """
+    Percentile contrast stretch + S-curve silhouette boost + Bayer 4x4 ordered dithering
+    into 5 crisp CRT phosphor levels (0..4).
+    """
+    flat = sorted(v for row in grid for v in row)
+    n = len(flat)
+    lo = flat[int(n * 0.04)]
+    hi = flat[int(n * 0.96)]
+    span = max(hi - lo, 1e-4)
+
+    levels = len(CRT_PALETTE) - 1
+    out: list[list[int]] = []
+    for y, row in enumerate(grid):
+        drow: list[int] = []
+        for x, v in enumerate(row):
+            # Contrast stretch
+            norm = max(0.0, min(1.0, (v - lo) / span))
+            # Mild S-curve to keep dancing silhouette crisp & sunlit wall luminous
+            curved = norm * norm * (3.0 - 2.0 * norm)
+            # Slight lift toward CRT bright green phosphor aesthetic (like yetone)
+            lifted = math.pow(curved, 0.78)
+            # Ordered Bayer 4x4 dithering
+            threshold = BAYER_4X4[y % 4][x % 4] - 0.5
+            scaled = lifted * levels + threshold * 0.85
+            lvl = max(0, min(levels, int(round(scaled))))
+            drow.append(lvl)
+        out.append(drow)
+    return out
 
 
 # ---------------------------------------------------------------------------
 # SVG Renderer
 # ---------------------------------------------------------------------------
-def render_svg(theme_key: str, cfg: dict[str, Any], stats: dict[str, Any]) -> str:
-    t = THEMES[theme_key]
-    term = cfg.get("terminal", {})
-    radar = cfg.get("radar", {})
+def _esc(text: Any) -> str:
+    return html.escape(str(text), quote=True)
+
+
+def render_crt_svg(cfg: dict[str, Any], dithered: list[list[int]]) -> str:
+    crt = cfg.get("crt", {})
     prof = cfg.get("profile", {})
 
-    width, height = 900, 620
-    cx, cy, r_outer = 154.0, 158.0, 92.0
+    width, height = 840, 520
 
-    win_title = (
-        f"{term.get('prompt_host', 'minesunshineone@robotics-host')}: "
-        f"{term.get('prompt_path', '~/profile')} — {term.get('shell', 'zsh')}"
-    )
-    status_badge = term.get("status_badge", "SLAM_NODE: ONLINE")
-    command = term.get("command", "neofetch --robotics-profile")
+    # Inner CRT screen geometry
+    scr_x, scr_y, scr_w, scr_h = 18, 18, 804, 484
 
-    # LiDAR wedge sector (46 degrees)
-    wedge_deg = 46.0
-    wedge_rad = math.radians(wedge_deg)
-    wx1 = cx + r_outer * math.cos(-math.pi / 2)
-    wy1 = cy + r_outer * math.sin(-math.pi / 2)
-    wx2 = cx + r_outer * math.cos(-math.pi / 2 - wedge_rad)
-    wy2 = cy + r_outer * math.sin(-math.pi / 2 - wedge_rad)
-    sweep_path = (
-        f"M {cx:.1f} {cy:.1f} L {wx1:.2f} {wy1:.2f} "
-        f"A {r_outer:.1f} {r_outer:.1f} 0 0 0 {wx2:.2f} {wy2:.2f} Z"
-    )
+    # Left Pixel-Dot Matrix area
+    # Grid: 64 x 60 pixel-dots, rendered with crisp 1px dot gaps for authentic pixel-dot feel!
+    grid_h = len(dithered)
+    grid_w = len(dithered[0]) if grid_h else 0
+    pix_area_x = 38.0
+    pix_area_y = 34.0
+    cell_step = 6.8   # 64 * 6.8 = 435.2px wide, 60 * 6.8 = 408px tall!
+    dot_size = 5.7    # Leaves crisp 1.1px phosphor pixel-dot spacing!
 
-    pts = _generate_lidar_points(cx, cy, r_outer)
-    points_svg = "\n".join(
-        f'      <circle cx="{px:.1f}" cy="{py:.1f}" r="{rad:.1f}" fill="{t[col]}" opacity="0.88" />'
-        for px, py, rad, col in pts
-    )
+    # Build crisp pixel-dot rects (skip level 0 since dark CRT glass already shows behind!)
+    dot_rects: list[str] = []
+    for gy, row in enumerate(dithered):
+        py = pix_area_y + gy * cell_step
+        for gx, lvl in enumerate(row):
+            if lvl == 0:
+                continue
+            px = pix_area_x + gx * cell_step
+            fill = CRT_PALETTE[lvl]
+            dot_rects.append(
+                f'      <rect x="{px:.1f}" y="{py:.1f}" width="{dot_size:.1f}" height="{dot_size:.1f}" fill="{fill}" />'
+            )
+    pixels_svg = "\n".join(dot_rects)
 
-    landmarks = [
-        (cx - 72, cy - 50, "yellow", "0s"),
-        (cx + 72, cy - 20, "peach", "1.1s"),
-        (cx + 34, cy + 12, "green", "2.2s"),
-        (cx - 24, cy - 24, "mauve", "3.3s"),
-        (cx + 46, cy - 48, "pink", "4.4s"),
-    ]
-    landmarks_svg = "\n".join(
-        f'      <circle cx="{lx:.1f}" cy="{ly:.1f}" r="3.2" fill="{t[col]}" class="landmark" style="animation-delay:{delay}" />'
-        for lx, ly, col, delay in landmarks
-    )
+    # Right Neofetch Minimalist Spec Block (inspired directly by yetone)
+    tx = 502  # Right panel left edge
+    name = _esc(prof.get("name", "MineSunshineone"))
+    role = _esc(prof.get("role", "Robotics Software Architect"))
+    focus1 = _esc(prof.get("focus_line1", "SLAM, Robot System Arch,"))
+    focus2 = _esc(prof.get("focus_line2", "Full-Stack"))
+    lang1 = _esc(prof.get("languages_line1", "C++, Java, Python,"))
+    lang2 = _esc(prof.get("languages_line2", "Go, Dart"))
+    email = _esc(prof.get("email", "minesunshineone@gmail.com"))
+    prompt = _esc(crt.get("prompt", "minesunshineone@robot$"))
 
-    rows = [
-        ("Role", prof.get("role", "Robotics Software Architect & Full-Stack"), "blue", "text"),
-        ("Focus", prof.get("focus", "SLAM · Robot System Arch · Full-Stack"), "mauve", "text"),
-        ("Languages", prof.get("languages", "C++ · Java · Python · Go · Dart"), "teal", "green"),
-        ("Stack", prof.get("stack", "Perception · Middleware · Cloud · HMI"), "sapphire", "subtext1"),
-        ("Status", prof.get("status", "Architecting autonomous robot systems"), "yellow", "text"),
-        ("Location", prof.get("location", "Earth · UTC+8"), "peach", "subtext1"),
-        ("Email", prof.get("email", "minesunshineone@gmail.com"), "pink", "sky"),
-    ]
-    rows_svg_parts: list[str] = []
-    row_start_y = 132
-    row_step = 22
-    for idx, (label, value, kcol, vcol) in enumerate(rows):
-        ry = row_start_y + idx * row_step
-        rows_svg_parts.append(
-            f'  <text x="328" y="{ry}" class="mono bold" font-size="12.5" fill="{t[kcol]}">{_esc(label)}</text>'
-            f'<text x="414" y="{ry}" class="mono" font-size="12.5" fill="{t["overlay1"]}">:</text>'
-            f'<text x="430" y="{ry}" class="mono" font-size="12.5" fill="{t[vcol]}">{_esc(value)}</text>'
+    # Retro 2-row x 8-col CRT color palette bar (matching yetone's glowing phosphor swatches)
+    top_swatches = ["#0d2213", "#c87d43", "#4cd964", "#e8e858", "#47d18c", "#c86c6c", "#42d49a", "#b4f5a8"]
+    bot_swatches = ["#4ea854", "#e2d85a", "#a2f598", "#f2f27a", "#7be8b0", "#e6b89c", "#b8f7c8", "#e8ffe2"]
+    sw_x0, sw_y0, sw_w, sw_h = tx + 2, 272, 26, 18
+    swatch_rects: list[str] = []
+    for i, col in enumerate(top_swatches):
+        swatch_rects.append(
+            f'      <rect x="{sw_x0 + i * sw_w}" y="{sw_y0}" width="{sw_w}" height="{sw_h}" fill="{col}" />'
         )
-    rows_svg = "\n".join(rows_svg_parts)
-
-    swatch_keys = ["red", "peach", "yellow", "green", "teal", "sky", "blue", "mauve"]
-    swatches_svg = "\n".join(
-        f'  <rect x="{328 + i * 28}" y="286" width="22" height="12" rx="3" fill="{t[k]}" />'
-        for i, k in enumerate(swatch_keys)
-    )
-
-    kpis = [
-        ("ORIGINAL REPOS", _format_num(int(stats["public_repos"])), "blue"),
-        ("TOTAL STARS", _format_num(int(stats["total_stars"])), "yellow"),
-        ("COMMITS (1Y)", _format_num(int(stats["commits_1y"])), "green"),
-        ("FOLLOWERS", _format_num(int(stats["followers"])), "mauve"),
-    ]
-    kpi_svg_parts: list[str] = []
-    box_x0, box_w, box_gap = 24, 204, 12
-    for i, (klabel, kval, kcol) in enumerate(kpis):
-        bx = box_x0 + i * (box_w + box_gap)
-        kpi_svg_parts.append(
-            f'  <rect x="{bx}" y="352" width="{box_w}" height="46" rx="8" fill="{t["base"]}" stroke="{t["surface0"]}" stroke-width="1" />\n'
-            f'  <rect x="{bx + 1}" y="362" width="3" height="26" rx="1.5" fill="{t[kcol]}" />\n'
-            f'  <text x="{bx + 15}" y="368" class="mono" font-size="9.5" letter-spacing="0.8" fill="{t["overlay1"]}">{klabel}</text>\n'
-            f'  <text x="{bx + 15}" y="389" class="mono bold" font-size="17" fill="{t["text"]}">{_esc(kval)}</text>'
+    for i, col in enumerate(bot_swatches):
+        swatch_rects.append(
+            f'      <rect x="{sw_x0 + i * sw_w}" y="{sw_y0 + sw_h}" width="{sw_w}" height="{sw_h}" fill="{col}" />'
         )
-    kpi_svg = "\n".join(kpi_svg_parts)
+    swatches_svg = "\n".join(swatch_rects)
 
-    # Commit Activity Heatmap + Summary
-    heatmap_svg = _render_commit_heatmap(t, stats)
-    commit_summary = (
-        f"{stats.get('total_contributions', stats['commits_1y'])} CONTRIB  ·  "
-        f"{stats.get('active_days', 0)} ACTIVE DAYS  ·  "
-        f"PEAK {stats.get('peak_day_count', 0)}/D  ·  "
-        f"MAX STREAK {stats.get('max_streak', 0)}D"
-    )
-    top_repos_line = _format_top_commit_repos(stats.get("top_commit_repos", []), max_chars=108)
-
-    # Heatmap legend squares (right-aligned inside commit box footer)
-    heat_legend_squares = "\n".join(
-        f'    <rect x="{767 + i * 13}" y="549" width="9.5" height="9.5" rx="2" fill="{t[f"heat{i}"]}" />'
-        for i in range(5)
-    )
-
-    # Language stacked bar + legend
-    languages: list[tuple[str, float]] = stats["languages"]
-    total_pct = sum(pct for _, pct in languages) or 100.0
-    bar_x0, bar_y, bar_w, bar_h = 24.0, 580.0, 852.0, 7.0
-    bar_segments: list[str] = []
-    legend_items: list[str] = []
-
-    cursor_x = bar_x0
-    legend_x = bar_x0
-    for idx, (lname, pct) in enumerate(languages):
-        col_key = LANG_COLOR_KEYS.get(lname, FALLBACK_COLOR_KEYS[idx % len(FALLBACK_COLOR_KEYS)])
-        if lname == "Other":
-            col_key = "overlay1"
-        seg_w = (pct / total_pct) * bar_w
-        if idx == len(languages) - 1:
-            seg_w = max(bar_x0 + bar_w - cursor_x, 0.0)
-        bar_segments.append(
-            f'    <rect x="{cursor_x:.2f}" y="{bar_y:.1f}" width="{seg_w:.2f}" height="{bar_h:.1f}" fill="{t[col_key]}" />'
-        )
-        cursor_x += seg_w
-
-        item_text = f"{lname} {pct:.1f}%"
-        legend_items.append(
-            f'  <circle cx="{legend_x + 4:.1f}" cy="601.5" r="3.5" fill="{t[col_key]}" />\n'
-            f'  <text x="{legend_x + 13:.1f}" y="605" class="mono" font-size="11" fill="{t["subtext0"]}">{_esc(item_text)}</text>'
-        )
-        legend_x += 13 + len(item_text) * 6.8 + 18
-
-    bar_svg = "\n".join(bar_segments)
-    legend_svg = "\n".join(legend_items)
-
-    handle = _esc(prof.get("handle", "minesunshineone"))
-    domain = _esc(prof.get("domain", "github"))
-    synced_at = _esc(stats.get("synced_at", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")))
-
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{handle} Robotics &amp; Full-Stack Terminal Profile">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-label="{name} Retro CRT Pixel-Dot Profile">
   <defs>
-    <clipPath id="card-clip">
-      <rect x="1" y="1" width="{width - 2}" height="{height - 2}" rx="14" />
+    <!-- Curved CRT Screen Mask -->
+    <clipPath id="crt-screen-clip">
+      <rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" rx="28" ry="28" />
     </clipPath>
-    <clipPath id="radar-clip">
-      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_outer - 1:.1f}" />
-    </clipPath>
-    <clipPath id="lang-bar-clip">
-      <rect x="{bar_x0:.1f}" y="{bar_y:.1f}" width="{bar_w:.1f}" height="{bar_h:.1f}" rx="3.5" />
-    </clipPath>
-    <linearGradient id="sweep-grad" x1="100%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="{t['radar_glow']}" stop-opacity="{t['sweep_opacity']}" />
-      <stop offset="100%" stop-color="{t['radar_glow']}" stop-opacity="0.0" />
+
+    <!-- Phosphor Bloom Filter -->
+    <filter id="phosphor-glow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="2.2" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- Subtle Soft Bloom for Pixel Matrix -->
+    <filter id="pixel-bloom" x="-8%" y="-8%" width="116%" height="116%">
+      <feGaussianBlur stdDeviation="1.4" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+
+    <!-- CRT Horizontal Scanlines Pattern -->
+    <pattern id="crt-scanlines" width="4" height="4" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="4" height="2" fill="#000000" fill-opacity="0.0" />
+      <rect x="0" y="2" width="4" height="2" fill="#000000" fill-opacity="0.24" />
+    </pattern>
+
+    <!-- CRT Monitor Outer Bezel Gradient -->
+    <linearGradient id="bezel-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1b1f1c" />
+      <stop offset="50%" stop-color="#101311" />
+      <stop offset="100%" stop-color="#090b0a" />
     </linearGradient>
-    <radialGradient id="radar-bg" cx="50%" cy="50%" r="55%">
-      <stop offset="0%" stop-color="{t['mantle']}" />
-      <stop offset="100%" stop-color="{t['crust']}" />
+
+    <!-- CRT Phosphor Screen Background Gradient -->
+    <radialGradient id="crt-bg" cx="44%" cy="48%" r="68%">
+      <stop offset="0%" stop-color="#122416" />
+      <stop offset="65%" stop-color="#0a170d" />
+      <stop offset="100%" stop-color="#050c07" />
     </radialGradient>
+
+    <!-- Curved Glass Edge Vignette & Inner Shadow -->
+    <radialGradient id="crt-vignette" cx="50%" cy="50%" r="72%">
+      <stop offset="62%" stop-color="#000000" stop-opacity="0.0" />
+      <stop offset="88%" stop-color="#000000" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.54" />
+    </radialGradient>
+
+    <!-- Subtle Top-Left Glass Reflection Sheen -->
+    <linearGradient id="glass-sheen" x1="0%" y1="0%" x2="35%" y2="45%">
+      <stop offset="0%" stop-color="#b8ffb8" stop-opacity="0.07" />
+      <stop offset="100%" stop-color="#b8ffb8" stop-opacity="0.0" />
+    </linearGradient>
   </defs>
 
   <style>
-    .mono {{
-      font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+    .crt-font {{
+      font-family: 'JetBrains Mono', 'Fira Code', 'Cascadia Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+      font-size: 14px;
+      fill: #98f58d;
+      letter-spacing: 0.2px;
     }}
-    .bold {{ font-weight: 700; }}
-    .sweep-arm {{
-      transform-origin: {cx:.1f}px {cy:.1f}px;
-      animation: lidar-sweep 6s linear infinite;
+    .crt-key {{
+      fill: #7ce873;
+      font-weight: 700;
+    }}
+    .crt-val {{
+      fill: #b9ffad;
+    }}
+    .crt-dim {{
+      fill: #69c964;
     }}
     .cursor-blink {{
-      animation: blink 1.15s steps(2, start) infinite;
+      animation: crt-blink 1.05s steps(2, start) infinite;
     }}
-    .status-pulse {{
-      animation: pulse-dot 2.4s ease-in-out infinite;
+    .scan-bar {{
+      animation: crt-roll 9s linear infinite;
     }}
-    .landmark {{
-      animation: landmark-ping 3.6s ease-in-out infinite;
-    }}
-    @keyframes lidar-sweep {{
-      from {{ transform: rotate(0deg); }}
-      to   {{ transform: rotate(360deg); }}
-    }}
-    @keyframes blink {{
+    @keyframes crt-blink {{
       0%, 49%  {{ opacity: 1; }}
       50%, 100% {{ opacity: 0; }}
     }}
-    @keyframes pulse-dot {{
-      0%, 100% {{ opacity: 1; }}
-      50%      {{ opacity: 0.35; }}
-    }}
-    @keyframes landmark-ping {{
-      0%, 100% {{ opacity: 0.95; }}
-      50%      {{ opacity: 0.3; }}
+    @keyframes crt-roll {{
+      0%   {{ transform: translateY(-60px); }}
+      100% {{ transform: translateY(540px); }}
     }}
     @media (prefers-reduced-motion: reduce) {{
-      .sweep-arm, .cursor-blink, .status-pulse, .landmark {{ animation: none; }}
+      .cursor-blink, .scan-bar {{ animation: none; }}
     }}
   </style>
 
-  <!-- Main Window Container -->
-  <g clip-path="url(#card-clip)">
-    <rect x="0" y="0" width="{width}" height="{height}" fill="{t['base']}" />
+  <!-- Outer CRT Monitor Housing Bezel -->
+  <rect x="0" y="0" width="{width}" height="{height}" rx="20" fill="url(#bezel-grad)" />
+  <rect x="1" y="1" width="{width - 2}" height="{height - 2}" rx="19" fill="none" stroke="#2c332e" stroke-width="1.5" />
 
-    <!-- Top Terminal Title Bar -->
-    <rect x="0" y="0" width="{width}" height="38" fill="{t['mantle']}" />
-    <line x1="0" y1="38" x2="{width}" y2="38" stroke="{t['surface0']}" stroke-width="1" />
-
-    <!-- Traffic Light Buttons -->
-    <circle cx="22" cy="19" r="5.5" fill="{t['red']}" />
-    <circle cx="40" cy="19" r="5.5" fill="{t['yellow']}" />
-    <circle cx="58" cy="19" r="5.5" fill="{t['green']}" />
-
-    <!-- Window Title -->
-    <text x="80" y="23" class="mono" font-size="11.5" fill="{t['subtext0']}">{_esc(win_title)}</text>
-
-    <!-- Live Node Status Pill -->
-    <rect x="720" y="9" width="160" height="20" rx="10" fill="{t['surface0']}" />
-    <circle cx="734" cy="19" r="3.5" fill="{t['green']}" class="status-pulse" />
-    <text x="744" y="22.5" class="mono bold" font-size="10" letter-spacing="0.5" fill="{t['green']}">{_esc(status_badge)}</text>
-
-    <!-- Bottom Telemetry & Commit Activity Background -->
-    <rect x="0" y="318" width="{width}" height="{height - 318}" fill="{t['mantle']}" />
-    <line x1="0" y1="318" x2="{width}" y2="318" stroke="{t['surface0']}" stroke-width="1" />
-  </g>
-
-  <!-- Outer Card Border -->
-  <rect x="1" y="1" width="{width - 2}" height="{height - 2}" rx="14" fill="none" stroke="{t['surface1']}" stroke-width="1.5" />
-
-  <!-- Vertical Split Divider -->
-  <line x1="306" y1="54" x2="306" y2="304" stroke="{t['surface0']}" stroke-width="1" />
+  <!-- Inner Bezel Lip -->
+  <rect x="{scr_x - 3}" y="{scr_y - 3}" width="{scr_w + 6}" height="{scr_h + 6}" rx="31" ry="31" fill="#040705" stroke="#242c26" stroke-width="1.2" />
 
   <!-- =================================================================== -->
-  <!-- LEFT PANEL: Dynamic LiDAR / SLAM Scanning Radar & Point Cloud Map   -->
+  <!-- CRT PHOSPHOR SCREEN CONTENT                                         -->
   <!-- =================================================================== -->
-  <g id="lidar-panel">
-    <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r_outer:.1f}" fill="url(#radar-bg)" stroke="{t['surface1']}" stroke-width="1.5" />
+  <g clip-path="url(#crt-screen-clip)">
+    <!-- Deep Phosphor Glass Base -->
+    <rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" fill="url(#crt-bg)" />
 
-    <g stroke="{t['surface0']}" stroke-width="1" opacity="{t['grid_opacity']}" fill="none">
-      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="31" stroke-dasharray="3 3" />
-      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="61" stroke-dasharray="3 3" />
-      <line x1="{cx - r_outer:.1f}" y1="{cy:.1f}" x2="{cx + r_outer:.1f}" y2="{cy:.1f}" />
-      <line x1="{cx:.1f}" y1="{cy - r_outer:.1f}" x2="{cx:.1f}" y2="{cy + r_outer:.1f}" />
-      <line x1="{cx - 65.0:.1f}" y1="{cy - 65.0:.1f}" x2="{cx + 65.0:.1f}" y2="{cy + 65.0:.1f}" stroke-dasharray="2 5" opacity="0.55" />
-      <line x1="{cx - 65.0:.1f}" y1="{cy + 65.0:.1f}" x2="{cx + 65.0:.1f}" y2="{cy - 65.0:.1f}" stroke-dasharray="2 5" opacity="0.55" />
-    </g>
+    <!-- Subtle Rolling CRT Refresh Band -->
+    <rect x="{scr_x}" y="0" width="{scr_w}" height="44" fill="#90ff88" opacity="0.035" class="scan-bar" />
 
-    <text x="{cx:.1f}" y="{cy - r_outer - 6:.1f}" text-anchor="middle" class="mono" font-size="9" fill="{t['overlay0']}">0°</text>
-    <text x="{cx + r_outer + 7:.1f}" y="{cy + 3:.1f}" text-anchor="start" class="mono" font-size="9" fill="{t['overlay0']}">90°</text>
-    <text x="{cx:.1f}" y="{cy + r_outer + 13:.1f}" text-anchor="middle" class="mono" font-size="9" fill="{t['overlay0']}">180°</text>
-    <text x="{cx - r_outer - 7:.1f}" y="{cy + 3:.1f}" text-anchor="end" class="mono" font-size="9" fill="{t['overlay0']}">270°</text>
-
-    <g clip-path="url(#radar-clip)">
-      <path d="M {cx - 50:.1f} {cy + 42:.1f} C {cx - 32:.1f} {cy + 14:.1f}, {cx - 10:.1f} {cy + 8:.1f}, {cx:.1f} {cy:.1f} S {cx + 22:.1f} {cy - 26:.1f}, {cx + 46:.1f} {cy - 48:.1f}"
-            fill="none" stroke="{t['mauve']}" stroke-width="1.6" stroke-dasharray="4 3" opacity="0.85" />
-
-      <rect x="{cx - 52.5:.1f}" y="{cy + 39.5:.1f}" width="5" height="5" rx="1" fill="{t['lavender']}" opacity="0.7" />
-      <rect x="{cx - 28.5:.1f}" y="{cy + 15.5:.1f}" width="5" height="5" rx="1" fill="{t['lavender']}" opacity="0.85" />
-
-      <polygon points="{cx + 46:.1f},{cy - 53:.1f} {cx + 51:.1f},{cy - 48:.1f} {cx + 46:.1f},{cy - 43:.1f} {cx + 41:.1f},{cy - 48:.1f}"
-               fill="none" stroke="{t['peach']}" stroke-width="1.5" />
-
-      <g class="sweep-arm">
-        <path d="{sweep_path}" fill="url(#sweep-grad)" />
-        <line x1="{cx:.1f}" y1="{cy:.1f}" x2="{wx1:.2f}" y2="{wy1:.2f}" stroke="{t['radar_glow']}" stroke-width="1.6" opacity="0.9" />
-      </g>
-
-{points_svg}
-
-{landmarks_svg}
-
-      <g transform="translate({cx:.1f}, {cy:.1f}) rotate(35)">
-        <circle cx="0" cy="0" r="8" fill="{t['blue']}" opacity="0.16" />
-        <polygon points="0,-7.5 5.5,5.5 0,2.5 -5.5,5.5" fill="{t['blue']}" stroke="{t['base']}" stroke-width="1.2" />
+    <!-- LEFT: Pixel-Dot Dithered Silhouette Artwork -->
+    <g id="pixel-art-frame" shape-rendering="crispEdges">
+      <rect x="{pix_area_x - 4:.1f}" y="{pix_area_y - 4:.1f}" width="{grid_w * cell_step + 7:.1f}" height="{grid_h * cell_step + 7:.1f}" fill="#08140b" />
+      <g filter="url(#pixel-bloom)">
+{pixels_svg}
       </g>
     </g>
 
-    <text x="{cx:.1f}" y="286" text-anchor="middle" class="mono" font-size="10" fill="{t['subtext0']}">{_esc(radar.get('scan_rate', 'LIDAR 20Hz'))} · {_esc(radar.get('pose_readout', 'POSE (4.2, -1.8, 0.42)'))}</text>
-    <text x="{cx:.1f}" y="302" text-anchor="middle" class="mono" font-size="9.5" fill="{t['teal']}">● {_esc(radar.get('map_status', 'MAP_LOCKED  ·  LOOP_CLOSURE: OK'))}</text>
-  </g>
+    <!-- RIGHT: Minimalist CRT Neofetch Info -->
+    <g id="neofetch-info" filter="url(#phosphor-glow)" class="crt-font">
+      <text x="{tx}" y="68"><tspan class="crt-key">Name:</tspan> <tspan class="crt-val">{name}</tspan></text>
+      <text x="{tx}" y="94"><tspan class="crt-key">Role:</tspan> <tspan class="crt-val">{role}</tspan></text>
 
-  <!-- =================================================================== -->
-  <!-- RIGHT PANEL: Neofetch Identity & Core Specs                         -->
-  <!-- =================================================================== -->
-  <g id="neofetch-panel">
-    <text x="328" y="68" class="mono bold" font-size="13" fill="{t['green']}">❯</text>
-    <text x="344" y="68" class="mono" font-size="12.5" fill="{t['subtext0']}">{_esc(command)}<tspan class="cursor-blink" fill="{t['teal']}"> █</tspan></text>
+      <text x="{tx}" y="124"><tspan class="crt-key">Focus:</tspan> <tspan class="crt-val">{focus1}</tspan></text>
+      <text x="{tx + 59}" y="146"><tspan class="crt-val">{focus2}</tspan></text>
 
-    <text x="328" y="96" class="mono bold" font-size="15.5" fill="{t['mauve']}">{handle}<tspan fill="{t['overlay1']}">@</tspan><tspan fill="{t['blue']}">{domain}</tspan></text>
-    <line x1="328" y1="107" x2="874" y2="107" stroke="{t['surface1']}" stroke-width="1" stroke-dasharray="4 3" />
+      <text x="{tx}" y="176"><tspan class="crt-key">Stack:</tspan> <tspan class="crt-val">{lang1}</tspan></text>
+      <text x="{tx + 59}" y="198"><tspan class="crt-val">{lang2}</tspan></text>
 
-{rows_svg}
+      <text x="{tx}" y="228"><tspan class="crt-key">Mail:</tspan> <tspan class="crt-val">{email}</tspan></text>
 
+      <!-- Retro 2-Row Phosphor Color Swatch Bar -->
+      <g id="crt-palette" shape-rendering="crispEdges">
 {swatches_svg}
-    <text x="874" y="296" text-anchor="end" class="mono" font-size="10" fill="{t['overlay0']}">{t['name']}</text>
-  </g>
-
-  <!-- =================================================================== -->
-  <!-- BOTTOM PANEL: Live Telemetry, 52-Week Commit Heatmap & Languages    -->
-  <!-- =================================================================== -->
-  <g id="telemetry-panel">
-    <text x="24" y="340" class="mono bold" font-size="11.5" fill="{t['green']}">$</text>
-    <text x="38" y="340" class="mono" font-size="11.5" fill="{t['subtext0']}">gh telemetry --live</text>
-    <text x="876" y="340" text-anchor="end" class="mono" font-size="10" fill="{t['overlay0']}">SYNCED {synced_at} UTC · GITHUB ACTIONS</text>
-
-    <!-- KPI Cards -->
-{kpi_svg}
-
-    <!-- Commit Activity Heatmap Container -->
-    <rect x="24" y="410" width="852" height="158" rx="8" fill="{t['base']}" stroke="{t['surface0']}" stroke-width="1" />
-    <text x="38" y="428" class="mono bold" font-size="10.5" fill="{t['green']}">$</text>
-    <text x="50" y="428" class="mono" font-size="10.5" fill="{t['subtext0']}">git log --activity --52w</text>
-    <text x="862" y="428" text-anchor="end" class="mono" font-size="9.5" fill="{t['teal']}">{_esc(commit_summary)}</text>
-    <line x1="38" y1="436" x2="862" y2="436" stroke="{t['surface0']}" stroke-width="1" opacity="0.65" />
-
-    <!-- 52-Week Catppuccin Contribution Grid -->
-{heatmap_svg}
-
-    <!-- Commit Footer: Active Repos + Heatmap Intensity Legend -->
-    <text x="38" y="557" class="mono" font-size="9.5" fill="{t['subtext0']}">{_esc(top_repos_line)}</text>
-    <text x="761" y="557" text-anchor="end" class="mono" font-size="9" fill="{t['overlay0']}">Less</text>
-{heat_legend_squares}
-    <text x="836" y="557" class="mono" font-size="9" fill="{t['overlay0']}">More</text>
-
-    <!-- Stacked Language Distribution Bar -->
-    <rect x="{bar_x0:.1f}" y="{bar_y:.1f}" width="{bar_w:.1f}" height="{bar_h:.1f}" rx="3.5" fill="{t['surface0']}" />
-    <g clip-path="url(#lang-bar-clip)">
-{bar_svg}
+      </g>
     </g>
 
-    <!-- Language Legend -->
-{legend_svg}
+    <!-- BOTTOM-LEFT: Retro Shell Prompt & Blinking Block Cursor -->
+    <g id="crt-prompt" filter="url(#phosphor-glow)" class="crt-font">
+      <text x="40" y="472"><tspan class="crt-val">{prompt}</tspan><tspan class="cursor-blink" fill="#dcffd4"> █</tspan></text>
+    </g>
+
+    <!-- CRT Scanline Overlay -->
+    <rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" fill="url(#crt-scanlines)" />
+
+    <!-- Subtle Glass Sheen & Curved CRT Corner Vignette -->
+    <rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" fill="url(#glass-sheen)" />
+    <rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" fill="url(#crt-vignette)" />
   </g>
+
+  <!-- Crisp Inner Tube Rim Highlight -->
+  <rect x="{scr_x}" y="{scr_y}" width="{scr_w}" height="{scr_h}" rx="28" ry="28" fill="none" stroke="#1f3825" stroke-width="1.2" opacity="0.7" />
 </svg>
 """
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate retro CRT pixel-dot profile SVG")
+    parser.add_argument("--avatar-bmp", type=Path, default=None, help="Optional local 24-bit BMP avatar")
+    args = parser.parse_args()
+
     if not CONFIG_PATH.exists():
         print(f"[error] Missing config file: {CONFIG_PATH}", file=sys.stderr)
         return 1
 
     cfg = load_simple_yaml(CONFIG_PATH)
     username = cfg.get("github", {}).get("username", "MineSunshineone")
-    telemetry_cfg = cfg.get("telemetry", {})
-    max_languages = int(telemetry_cfg.get("max_languages", 5))
-    exclude_raw = str(telemetry_cfg.get("exclude_repos", ""))
-    exclude_repos = {x.strip() for x in exclude_raw.split(",") if x.strip()}
+    crt = cfg.get("crt", {})
+    crop_box = (
+        float(crt.get("crop_left", 0.33)),
+        float(crt.get("crop_top", 0.22)),
+        float(crt.get("crop_right", 0.97)),
+        float(crt.get("crop_bottom", 0.86)),
+    )
 
-    profile_token = os.environ.get("PROFILE_TOKEN", "").strip()
-    github_token = os.environ.get("GITHUB_TOKEN", "").strip()
-    token = profile_token or github_token or None
-    include_private = bool(profile_token) or bool(telemetry_cfg.get("include_private", False))
-
-    print(f"[info] Fetching telemetry for @{username} (private={include_private}, auth={bool(token)})...")
-    stats = fetch_github_telemetry(
+    grid_w, grid_h = 64, 60
+    luma_grid = load_avatar_luma_grid(
         username=username,
-        token=token,
-        include_private=include_private,
-        exclude_repos=exclude_repos,
-        max_languages=max_languages,
+        grid_w=grid_w,
+        grid_h=grid_h,
+        crop_box=crop_box,
+        avatar_bmp=args.avatar_bmp,
     )
-    print(
-        f"[info] Stats: repos={stats['public_repos']}, stars={stats['total_stars']}, "
-        f"commits_1y={stats['commits_1y']}, contrib={stats['total_contributions']}, "
-        f"active_days={stats['active_days']}, peak={stats['peak_day_count']}, "
-        f"max_streak={stats['max_streak']}"
-    )
-    print(f"[info] Top commit repos: {stats['top_commit_repos'][:4]}")
-    print(f"[info] Languages: {stats['languages']}")
+    dithered = normalize_and_dither(luma_grid)
 
-    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    for theme_key in ("dark", "light"):
-        out_path = ASSETS_DIR / f"terminal-{theme_key}.svg"
-        svg_content = render_svg(theme_key, cfg, stats)
-        out_path.write_text(svg_content, encoding="utf-8")
-        print(f"[ok] Generated {out_path.relative_to(ROOT_DIR)}")
-
+    OUTPUT_SVG.parent.mkdir(parents=True, exist_ok=True)
+    svg = render_crt_svg(cfg, dithered)
+    OUTPUT_SVG.write_text(svg, encoding="utf-8")
+    print(f"[ok] Generated {OUTPUT_SVG.relative_to(ROOT_DIR)} ({len(svg):,} bytes)")
     return 0
 
 

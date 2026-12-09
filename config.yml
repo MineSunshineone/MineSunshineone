@@ -1,46 +1,27 @@
 # ============================================================================
-# MineSunshineone GitHub Profile Configuration
-# Edit any field below and push to main — GitHub Actions will automatically
-# regenerate assets/terminal-dark.svg and assets/terminal-light.svg.
+# MineSunshineone — Minimalist Retro CRT Pixel-Dot GitHub Profile
+# Edit any field below and push to main to automatically regenerate
+# assets/crt-profile.svg via GitHub Actions.
 # ============================================================================
 
 github:
   username: "MineSunshineone"
 
-terminal:
-  # Window title bar & status indicator
-  prompt_host: "minesunshineone@robotics-host"
-  prompt_path: "~/profile"
-  shell: "zsh"
-  status_badge: "SLAM_NODE: ONLINE"
-  command: "neofetch --robotics-profile"
-
-radar:
-  # HUD telemetry line beneath the LiDAR / SLAM scanning radar
-  scan_rate: "LIDAR 20Hz"
-  pose_readout: "POSE (4.2, -1.8, 0.42)"
-  map_status: "MAP_LOCKED  ·  LOOP_CLOSURE: OK"
+crt:
+  # Bottom-left shell prompt (matches classic cool-retro-term / neofetch vibe)
+  prompt: "minesunshineone@robot$"
+  # Avatar smart-crop box (normalized 0.0..1.0) focusing on the dancing silhouette
+  # Set to full frame (0.0, 0.0, 1.0, 1.0) if you later change your GitHub avatar
+  crop_left: "0.40"
+  crop_top: "0.24"
+  crop_right: "0.98"
+  crop_bottom: "0.86"
 
 profile:
-  # Neofetch header: <handle>@<domain>
-  handle: "minesunshineone"
-  domain: "github"
-
-  # Core identity rows (keep values concise, <= 46 chars for crisp alignment)
-  role: "Robotics Software Architect & Full-Stack"
-  focus: "SLAM · Robot System Arch · Full-Stack"
-  languages: "C++ · Java · Python · Go · Dart"
-  stack: "Perception · Middleware · Cloud · HMI"
-
-  # Personal bio/status, location, and contact email
-  status: "Architecting autonomous robot systems"
-  location: "Earth · UTC+8"
+  name: "MineSunshineone"
+  role: "Robotics Software Architect"
+  focus_line1: "SLAM, Robot System Arch,"
+  focus_line2: "Full-Stack"
+  languages_line1: "C++, Java, Python,"
+  languages_line2: "Go, Dart"
   email: "minesunshineone@gmail.com"
-
-telemetry:
-  # Max languages shown in the distribution bar legend
-  max_languages: 5
-  # Exclude repositories by exact name if desired (comma-separated)
-  exclude_repos: ""
-  # Include private repo stats automatically when PROFILE_TOKEN secret is set
-  include_private: false
